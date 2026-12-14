@@ -1,5 +1,7 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
+using System.Threading.Tasks;
 using System.IO.Ports;
 using System.Windows.Forms;
 
@@ -12,6 +14,8 @@ namespace GeminiFlatPanel.Server
         private readonly Label status = new Label { AutoSize = true, MaximumSize = new Size(510, 0) };
         private readonly FlowLayoutPanel live = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Enabled = false };
         private bool attached;
+        private readonly Label updateStatus = new Label { AutoSize = true, MaximumSize = new Size(510, 0) };
+        private readonly LinkLabel updateLink = new LinkLabel { AutoSize = true, Text = "Open GitHub release", Visible = false };
         private readonly Label external = new Label { AutoSize = true, MaximumSize = new Size(510, 0) };
         public SetupForm()
         {
@@ -33,6 +37,34 @@ namespace GeminiFlatPanel.Server
             RefreshExternal(); root.Controls.Add(external);
             root.Controls.Add(Row(Button("Choose SVBONY driver", ChooseExternal), Button("Disable external", () => { ExternalSwitch.Configure(""); RefreshExternal(); })));
             root.Controls.Add(new Label { Text = "Disconnect Gemini Switch clients before changing this selection.\nUse the chooser Properties button for SVBONY setup.\nGemini IDs 0-3 stay fixed; external channels start at ID 4.", AutoSize = true });
+            var automaticUpdates = new CheckBox
+            {
+                Text = "Check automatically",
+                AutoSize = true,
+                Checked = Settings.Load().CheckForUpdatesAutomatically
+            };
+            var checkUpdates = new Button { Text = "Check for updates", AutoSize = true };
+            checkUpdates.Click += async (s, e) => await RefreshUpdatesAsync(true, checkUpdates);
+            automaticUpdates.Click += async (s, e) =>
+            {
+                try { Settings.SetAutomaticUpdateCheck(automaticUpdates.Checked); }
+                catch (Exception)
+                {
+                    automaticUpdates.Checked = !automaticUpdates.Checked;
+                    updateStatus.Text = "Could not save the update preference.";
+                    return;
+                }
+                if (automaticUpdates.Checked) await RefreshUpdatesAsync(false, checkUpdates);
+            };
+            updateLink.LinkClicked += (s, e) =>
+            {
+                try { Process.Start(new ProcessStartInfo(DriverUpdates.ReleasesPage) { UseShellExecute = true }); }
+                catch (Exception) { updateStatus.Text = "Could not open the release page in your browser."; }
+            };
+            root.Controls.Add(Row(checkUpdates, automaticUpdates));
+            root.Controls.Add(updateStatus);
+            root.Controls.Add(updateLink);
+            Shown += async (s, e) => await RefreshUpdatesAsync(false, checkUpdates);
             root.Controls.Add(Button("Done", Close));
             FormClosed += (s,e) => { if(attached) { Hardware.Release(); attached = false; } };
         }
@@ -43,6 +75,30 @@ namespace GeminiFlatPanel.Server
             button.Click += (s,e) => { try { UseWaitCursor = true; action(); } catch(Exception ex) { MessageBox.Show(this, ex.Message, "Gemini", MessageBoxButtons.OK, MessageBoxIcon.Error); } finally { UseWaitCursor = false; } };
             return button;
         }
+        private async Task RefreshUpdatesAsync(bool manual, Button button)
+        {
+            if (!button.Enabled) return;
+            button.Enabled = false;
+            if (manual) updateStatus.Text = "Checking GitHub for updates…";
+            try
+            {
+                Version latest = await (manual ? DriverUpdates.CheckNowAsync() : DriverUpdates.CheckAutomaticallyAsync());
+                if (IsDisposed || latest == null) return;
+                updateLink.Visible = latest > DriverUpdates.InstalledVersion;
+                updateStatus.Text = updateLink.Visible
+                    ? "Gemini FlatPanel " + latest.ToString(latest.Revision != 0 ? 4 : latest.Build != 0 ? 3 : 2) + " is available."
+                    : manual ? "This driver is up to date." : "";
+            }
+            catch (Exception)
+            {
+                if (manual && !IsDisposed) updateStatus.Text = "Could not check GitHub. Try again later.";
+            }
+            finally
+            {
+                if (!IsDisposed) button.Enabled = true;
+            }
+        }
+
         private void RefreshExternal()
         {
             string id = Settings.Load().ExternalSwitchProgId;

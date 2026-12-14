@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Linq;
 using System.IO;
 using System.Threading;
+using System.Threading.Tasks;
 using GeminiFlatPanel.Core;
 using GeminiFlatPanel.Server;
 
@@ -12,6 +13,84 @@ class Program
     static int assertions;
     static void Check(bool condition, string message) { assertions++; if(!condition) throw new Exception(message); }
     static void Throws(Action action, string message) { try { action(); } catch { assertions++; return; } throw new Exception(message); }
+    private static void TestDriverUpdates()
+    {
+        string previousDirectory = Settings.TestDirectory;
+        var previousFetch = DriverUpdates.FetchLatestAsync;
+        var previousFactory = Hardware.ChannelFactory;
+        int previousDelay = Hardware.StartupDelayMilliseconds;
+        Settings.TestDirectory = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "update-test-" + Guid.NewGuid().ToString("N"));
+        var response = new TaskCompletionSource<Version>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requestStarted = new ManualResetEventSlim();
+        int requests = 0;
+        try
+        {
+            using (var json = new MemoryStream(System.Text.Encoding.UTF8.GetBytes("{\"tag_name\":\"v0.22\"}")))
+                Check(DriverUpdates.ParseRelease(json) == DriverUpdates.InstalledVersion, "Update tag normalization");
+            using (var json = new MemoryStream(System.Text.Encoding.UTF8.GetBytes("{\"tag_name\":\"v0.23\",\"prerelease\":true}")))
+                Throws(() => DriverUpdates.ParseRelease(json), "Prerelease advertised as a stable update");
+
+            DriverUpdates.FetchLatestAsync = () =>
+            {
+                Interlocked.Increment(ref requests);
+                requestStarted.Set();
+                return response.Task;
+            };
+            Check(DriverUpdates.CheckAutomaticallyAsync().GetAwaiter().GetResult() == null && requests == 0,
+                "Automatic update check was not opt-in");
+            Settings.SetAutomaticUpdateCheck(true);
+            var fake = new FakeChannel { Identity = "*HGeminiFlatPanel#", Firmware = "*V408#", StatusReply = "*S99001#" };
+            Hardware.ChannelFactory = _ => fake;
+            Hardware.StartupDelayMilliseconds = 0;
+            using (var panel = new CoverCalibrator())
+            using (var switches = new Switch())
+            {
+                var connect = Task.Run(() => { panel.Connected = true; switches.Connected = true; });
+                Check(connect.Wait(5000), "A stalled update request delayed ASCOM connection");
+                Check(requestStarted.Wait(5000) && !response.Task.IsCompleted, "No in-flight automatic check to test");
+                Task<Version> manual = DriverUpdates.CheckNowAsync();
+                var sequence = Task.Run(() =>
+                {
+                    panel.OpenCover();
+                    if (panel.CoverState != ASCOM.DeviceInterface.CoverStatus.Moving) return false;
+                    fake.StatusReply = "*S99002#";
+                    fake.Emit("*OOpened#");
+                    if (!SpinWait.SpinUntil(() => panel.CoverState == ASCOM.DeviceInterface.CoverStatus.Open, 2000)) return false;
+                    panel.CloseCover();
+                    fake.StatusReply = "*S99001#";
+                    fake.Emit("*CClosed#");
+                    if (!SpinWait.SpinUntil(() => panel.CoverState == ASCOM.DeviceInterface.CoverStatus.Closed, 2000)) return false;
+                    switches.SetSwitch(1, true);
+                    panel.CalibratorOn(128);
+                    fake.StatusReply = "*S99011#";
+                    if (panel.Brightness != 128) return false;
+                    panel.CalibratorOff();
+                    fake.StatusReply = "*S99001#";
+                    return panel.Brightness == 0;
+                });
+                Check(sequence.Wait(8000) && sequence.Result && !manual.IsCompleted,
+                    "Stalled update request interrupted the ASCOM flats sequence");
+                Check(requests == 1, "Concurrent clients or manual check duplicated the request");
+                response.SetResult(new Version(0, 23, 0, 0));
+                Check(manual.GetAwaiter().GetResult() == new Version(0, 23, 0, 0), "Manual check lost the available update");
+                Check(DriverUpdates.CheckAutomaticallyAsync().GetAwaiter().GetResult() == new Version(0, 23, 0, 0) && requests == 1,
+                    "Automatic reconnect check ignored the daily cache");
+                DriverUpdates.FetchLatestAsync = () => Task.FromException<Version>(new IOException("Simulated offline"));
+                Throws(() => DriverUpdates.CheckNowAsync().GetAwaiter().GetResult(), "Offline manual check reported success");
+                Check(panel.Connected && switches.Connected && panel.Brightness == 0,
+                    "Failed update check changed connected equipment state");
+            }
+        }
+        finally
+        {
+            response.TrySetCanceled();
+            DriverUpdates.FetchLatestAsync = previousFetch;
+            Hardware.ChannelFactory = previousFactory;
+            Hardware.StartupDelayMilliseconds = previousDelay;
+            Settings.TestDirectory = previousDirectory;
+        }
+    }
+
     [STAThread] static int Main(string[] args)
     {
         try
@@ -31,6 +110,7 @@ class Program
                 }
                 return 0;
             }
+            TestDriverUpdates();
             var framer = new ReplyFramer();
             Check(!framer.Feed("noise*HGeminiFlat").Any(), "partial reply emitted");
             Check(framer.Feed("PanelPro#*J100#").SequenceEqual(new[]{"*HGeminiFlatPanelPro#","*J100#"}), "split/coalesced replies");

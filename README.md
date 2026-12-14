@@ -1,14 +1,14 @@
 # CCDASTRO Gemini FlatPanel
 
-ASCOM CoverCalibrator and Switch drivers for the Gemini motorized flat panel. Version **0.21** supports V107 Pro and V408 GM25, with optional SVBONY heater control.
+ASCOM CoverCalibrator and Switch drivers for the Gemini motorized flat panel. Version **0.22** supports V107 Pro and V408 GM25, with optional SVBONY heater control.
 
-[Download Windows installer v0.21](https://github.com/CCDASTRO/ASCOM.CCDASTRO.GeminiFlatPanel/releases/download/v0.21/CCDASTRO.GeminiFlatPanel.Setup-0.21.0.0.exe) · [Offline HTML guide](docs/GeminiFlatPanel-Guide.html)
+[Download Windows installer v0.22](https://github.com/CCDASTRO/ASCOM.CCDASTRO.GeminiFlatPanel/releases/download/v0.22/CCDASTRO.GeminiFlatPanel.Setup-0.22.0.0.exe) · [Offline HTML guide](docs/GeminiFlatPanel-Guide.html)
 
 Control the cover, flat-field light, dew heater, brightness mode, and beep from ASCOM clients such as NINA.
 
 ## Driver updates
 
-The driver has no automatic update checker. To get notified when a new installer is published, sign in to GitHub, open the repository, and choose **Watch → Custom → Releases**. You can also check [GitHub Releases](https://github.com/CCDASTRO/ASCOM.CCDASTRO.GeminiFlatPanel/releases) manually. Disconnect both Gemini devices and close setup before running an updated installer.
+In Gemini setup, click **Check for updates** to query the latest stable GitHub release. Enable **Check automatically** to allow a background check on connection or when setup opens, at most once every 24 hours. Automatic checks are off by default. If a newer release is found, setup shows a link to its GitHub page. The driver never downloads or installs an update. Offline or failed checks do not block ASCOM connections or interrupt equipment commands. The latest known version and check time are cached in `update-check.txt` in the driver settings folder. The HTTPS request to `api.github.com` identifies the driver version and sends no equipment data. To get release notifications separately, sign in to GitHub, open the repository, and choose **Watch → Custom → Releases**. You can also check [GitHub Releases](https://github.com/CCDASTRO/ASCOM.CCDASTRO.GeminiFlatPanel/releases) manually. Disconnect both Gemini devices and close setup before running an updated installer.
 
 The Windows installer is unsigned.
 

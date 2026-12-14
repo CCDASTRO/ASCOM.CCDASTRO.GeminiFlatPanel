@@ -14,4 +14,4 @@ The checkbox is unchecked by default. Checked opens the installed guide in the u
 
 The package contains only the server executable/config, Core library, and guide. Settings, calibration, logs, and ASCOM dependencies are not bundled. Settings are retained on uninstall. Installation registers both driver interfaces but does not connect hardware.
 
-Before distribution, exercise install/upgrade/uninstall on a test Windows system with ASCOM 7.1 and .NET 4.8: confirm both chooser entries, both checkbox states, silent install, running-server refusal, and preserved settings. Compilation alone does not verify these runtime paths. The v0.21 installer is distributed unsigned.
+Before distribution, exercise install/upgrade/uninstall on a test Windows system with ASCOM 7.1 and .NET 4.8: confirm both chooser entries, both checkbox states, silent install, running-server refusal, and preserved settings. Compilation alone does not verify these runtime paths. The v0.22 installer is distributed unsigned.

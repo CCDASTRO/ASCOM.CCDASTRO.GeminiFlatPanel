@@ -22,7 +22,7 @@ namespace GeminiFlatPanel.Server
                 lock(connectionGate) {
                 if(disposed) throw new ObjectDisposedException(GetType().Name);
                 if(value == connected) { if(value && !Hardware.Healthy) throw new ASCOM.NotConnectedException("Disconnect and reconnect all Gemini clients."); return; }
-                if(value) { Hardware.Acquire(); try { AcquireAdditional(); connected = true; } catch { Hardware.Release(); throw; } }
+                if(value) { Hardware.Acquire(); try { AcquireAdditional(); connected = true; DriverUpdates.QueueAutomatic(); } catch { Hardware.Release(); throw; } }
                 else { connected = false; try { ReleaseAdditional(); } finally { Hardware.Release(); } }
                 }
             }
@@ -30,8 +30,8 @@ namespace GeminiFlatPanel.Server
         public abstract short InterfaceVersion { get; }
         public abstract string Name { get; }
         public string Description => Name;
-        public string DriverInfo => "CCDASTRO Gemini FlatPanel 0.21 for V107 Pro and V408 GM25. Hardware Halt is available on V107 Pro only.";
-        public string DriverVersion => "0.21";
+        public string DriverInfo => "CCDASTRO Gemini FlatPanel 0.22 for V107 Pro and V408 GM25. Hardware Halt is available on V107 Pro only.";
+        public string DriverVersion => "0.22";
         public ArrayList SupportedActions => new ArrayList();
         public string Action(string actionName, string actionParameters) => throw new ASCOM.ActionNotImplementedException(actionName);
         public void CommandBlind(string command, bool raw) => throw new ASCOM.MethodNotImplementedException(nameof(CommandBlind));

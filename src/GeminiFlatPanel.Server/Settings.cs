@@ -28,6 +28,18 @@ namespace GeminiFlatPanel.Server
             }
         }
 
+        public bool CheckForUpdatesAutomatically { get; set; }
+
+        internal static void SetAutomaticUpdateCheck(bool enabled)
+        {
+            lock (gate)
+            {
+                var settings = Load();
+                settings.CheckForUpdatesAutomatically = enabled;
+                settings.Save();
+            }
+        }
+
         public string HeaterName { get; set; } = "Dew heater";
         public int? ClosedPosition { get; set; }
         public int? OpenPosition { get; set; }
