@@ -28,6 +28,19 @@ public sealed class ReplyFramer
 public sealed class DeviceStatus
 {
     public bool LightOn { get; private set; }
+    public bool MotorRunning { get; private set; }
+
+    public static DeviceStatus ParseV408(string frame)
+    {
+        var match = Regex.Match(frame, @"\A\*S(?:19|99)([01])([01])([0-3])#\z", RegexOptions.CultureInvariant);
+        if (!match.Success) throw new FormatException("Invalid Gemini V408 compact status: " + frame);
+        return new DeviceStatus
+        {
+            MotorRunning = match.Groups[1].Value == "1",
+            LightOn = match.Groups[2].Value == "1",
+            CoverFlag = match.Groups[3].Value[0] - '0'
+        };
+    }
     public int CoverFlag { get; private set; }
     public int HeaterPercent { get; private set; }
     public int ClosedLimit { get; private set; }

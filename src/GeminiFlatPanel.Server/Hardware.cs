@@ -24,6 +24,8 @@ namespace GeminiFlatPanel.Server
         private static char? outstandingMove; private static DeviceStatus cachedStatus; private static int cachedPosition, cachedBrightness;
         private static bool enabledAtZero;
         private static DateTime moveDeadline;
+        private static bool v408MoveFailed;
+        internal static int V408MoveTimeoutMilliseconds = 60000;
         private static DateTime brightnessReadAt, positionReadAt, statusReadAt;
         private static readonly bool[] commandReceipts = new bool[4];
         private static readonly TimeSpan PollCache = TimeSpan.FromMilliseconds(500);
@@ -31,6 +33,9 @@ namespace GeminiFlatPanel.Server
         internal static bool InUse { get { lock(commandGate) return clients > 0; } }
         internal static bool Healthy { get { lock(stateGate) return fault == null && port != null && port.IsOpen; } }
         internal static string Firmware { get; private set; }
+        internal static bool IsV408 { get; private set; }
+        private static string connectedPort;
+        private const string V408UnsupportedCoverOperation = "This cover operation is unavailable on the V408 GM25 controller.";
         internal static string EndpointSummary
         {
             get { lock(stateGate) return "State endpoints: closed " + (cover.ClosedPosition?.ToString() ?? "unknown") +
@@ -59,10 +64,18 @@ namespace GeminiFlatPanel.Server
                     string id = Query('H', GeminiProtocol.Identify);
                     if (id != "*HGeminiFlatPanelPro#" && id != "*HGeminiFlatPanel#") throw new ASCOM.DriverException("Unexpected device on " + settings.Port + ": " + id);
                     Firmware = Query('V', GeminiProtocol.Version);
+                    IsV408 = id == "*HGeminiFlatPanel#" && Firmware == "*V408#";
                     var status = ReadStatus();
-                    ConfigureEndpoints(settings, status);
-                    RefreshBrightness();
-                    int position = ReadPosition(); lock(stateGate) cover.ObservePosition(position);
+                    if (!IsV408)
+                    {
+                        ConfigureEndpoints(settings, status);
+                        RefreshBrightness();
+                        int position = ReadPosition();
+                        lock (stateGate) cover.ObservePosition(position);
+                    }
+                    connectedPort = settings.Port;
+                    if (IsV408 && string.Equals(settings.LastV408ModePort, connectedPort, StringComparison.OrdinalIgnoreCase))
+                        commandReceipts[1] = settings.LastV408HighMode ?? false;
                     clients = 1;
                 }
                 catch(Exception ex) { ClosePort(); throw new ASCOM.DriverException("Cannot connect Gemini on " + settings.Port + ". Check the port and disconnect other applications. " + ex.Message, ex); }
@@ -94,11 +107,13 @@ namespace GeminiFlatPanel.Server
         }
         private static void ClosePort()
         {
+            IsV408 = false;
+            connectedPort = null;
             stop = true;
             try { port?.Close(); } catch { }
             reader?.Join(1000);
             port?.Dispose(); port = null; reader = null;
-            lock(stateGate) { pending?.TrySetException(new IOException("Connection closed.")); pending = null; cover.Reset(); outstandingMove = null; }
+            lock(stateGate) { pending?.TrySetException(new IOException("Connection closed.")); pending = null; cover.Reset(); outstandingMove = null; v408MoveFailed = false; }
         }
         private static void Ensure()
         {
@@ -121,7 +136,11 @@ namespace GeminiFlatPanel.Server
                         Trace("RX " + frame);
                         lock(stateGate)
                         {
-                            if (frame.Length > 3 && (frame[1] == 'O' || frame[1] == 'C') && int.TryParse(frame.Substring(2, frame.Length - 3), out int p))
+                            if (IsV408 && outstandingMove.HasValue &&
+                                !v408MoveFailed && DateTime.UtcNow < moveDeadline &&
+                                frame == (outstandingMove == 'O' ? "*OOpened#" : "*CClosed#"))
+                                outstandingMove = null;
+                            if (!IsV408 && frame.Length > 3 && (frame[1] == 'O' || frame[1] == 'C') && int.TryParse(frame.Substring(2, frame.Length - 3), out int p))
                             {
                                 if (outstandingMove == frame[1]) { outstandingMove = null; cachedPosition = p; cover.Complete(frame[1], p); Monitor.PulseAll(stateGate); }
                             }
@@ -129,7 +148,7 @@ namespace GeminiFlatPanel.Server
                         }
                     }
                 }
-                catch(TimeoutException) { lock(stateGate) { cover.CheckTimeout(DateTime.UtcNow); if (outstandingMove.HasValue && DateTime.UtcNow >= moveDeadline) { fault = new TimeoutException("Cover completion missing; reconnect before another move."); pending?.TrySetException(fault); } } }
+                catch(TimeoutException) { lock(stateGate) { cover.CheckTimeout(DateTime.UtcNow); if (!IsV408 && outstandingMove.HasValue && DateTime.UtcNow >= moveDeadline) { fault = new TimeoutException("Cover completion missing; reconnect before another move."); pending?.TrySetException(fault); } } }
                 catch(Exception ex) { if (!stop) lock(stateGate) { fault = ex; cover.Fail(); pending?.TrySetException(ex); } return; }
             }
         }
@@ -161,7 +180,8 @@ namespace GeminiFlatPanel.Server
                 Ensure();
                 lock(stateGate) if(outstandingMove.HasValue) return cachedStatus;
                 if (!force && DateTime.UtcNow - statusReadAt < PollCache) return cachedStatus;
-                cachedStatus = DeviceStatus.Parse(Query('S', GeminiProtocol.Status));
+                string frame = Query('S', GeminiProtocol.Status);
+                cachedStatus = IsV408 ? DeviceStatus.ParseV408(frame) : DeviceStatus.Parse(frame);
                 statusReadAt = DateTime.UtcNow;
                 return cachedStatus;
             }
@@ -195,6 +215,7 @@ namespace GeminiFlatPanel.Server
                 Ensure();
                 lock(stateGate) if(outstandingMove.HasValue) return cachedPosition;
                 if (!force && DateTime.UtcNow - positionReadAt < PollCache) return cachedPosition;
+                if (IsV408) throw new ASCOM.InvalidOperationException(V408UnsupportedCoverOperation);
                 cachedPosition = Number(Query('G', GeminiProtocol.Position));
                 positionReadAt = DateTime.UtcNow;
                 return cachedPosition;
@@ -207,7 +228,15 @@ namespace GeminiFlatPanel.Server
                 Ensure();
                 lock(stateGate) if(outstandingMove.HasValue) return cachedBrightness;
                 if (!force && DateTime.UtcNow - brightnessReadAt < PollCache) return cachedBrightness;
+                // V408 can retain its programmed level in J while the lamp is off.
+                if (IsV408 && !ReadStatus(force).LightOn)
+                {
+                    brightnessReadAt = DateTime.UtcNow;
+                    return cachedBrightness = 0;
+                }
                 int n = Number(Query('J', GeminiProtocol.Brightness));
+                if (IsV408 && (n < 0 || n > 255))
+                    throw new ASCOM.DriverException("Invalid V408 brightness readback.");
                 if(n < 0 || n > 255)
                 {
                     Trace("Invalid J brightness " + n + "; trying D readback.");
@@ -234,6 +263,8 @@ namespace GeminiFlatPanel.Server
         {
             lock(commandGate)
             {
+                if (IsV408)
+                    return ReadStatus(false).LightOn ? ASCOM.DeviceInterface.CalibratorStatus.Ready : ASCOM.DeviceInterface.CalibratorStatus.Off;
                 int value = RefreshBrightness(false);
                 if(value < 0) return ASCOM.DeviceInterface.CalibratorStatus.Unknown;
                 return value > 0 || enabledAtZero ? ASCOM.DeviceInterface.CalibratorStatus.Ready : ASCOM.DeviceInterface.CalibratorStatus.Off;
@@ -246,7 +277,21 @@ namespace GeminiFlatPanel.Server
             {
                 RequireStationary();
                 // Reproduce the observed manufacturer sequence. L's internal side effects remain unverified.
-                Number(value == 0 ? Query('D', ">D#\n") : Query('L', ">L#\n"));
+                string lightReply = value == 0 && (!IsV408 || !enabled) ? Query('D', ">D#\n") : Query('L', ">L#\n");
+                if (IsV408)
+                {
+                    statusReadAt = DateTime.MinValue;
+                    if (value == 0 && !enabled)
+                    {
+                        cachedBrightness = 0;
+                        brightnessReadAt = DateTime.UtcNow;
+                        return;
+                    }
+                }
+                else
+                {
+                    Number(lightReply);
+                }
                 // Captures show roughly 240 ms between the preparatory reply and the brightness write.
                 Thread.Sleep(250);
                 string response = Query('B', command);
@@ -262,18 +307,47 @@ namespace GeminiFlatPanel.Server
         {
             lock(commandGate)
             {
+                if (IsV408) throw new ASCOM.InvalidOperationException("Native heater control is unavailable on V408.");
                 RequireStationary(); Write(GeminiProtocol.SetHeater(value));
                 if(ReadStatus().HeaterPercent != value) throw new ASCOM.DriverException("Heater readback did not match requested power.");
             }
         }
-        internal static void Mode(bool high) { lock(commandGate) { RequireStationary(); Write(GeminiProtocol.SetHighBrightnessMode(high)); commandReceipts[1] = high; } }
-        internal static void Beep(bool enabled) { lock(commandGate) { RequireStationary(); Write(GeminiProtocol.SetBeep(enabled)); commandReceipts[2] = enabled; } }
-        private static void RequireStationary() { Ensure(); lock(stateGate) if(outstandingMove.HasValue) throw new ASCOM.InvalidOperationException("Wait for cover movement to complete before changing outputs."); } internal static void Move(bool open)
+        internal static void Mode(bool high)
         {
-            if(Settings.Load().MotionSafetyLock) throw new ASCOM.InvalidOperationException("Cover movement disabled pending calibration-reset investigation. HALT remains available.");
+            lock (commandGate)
+            {
+                RequireStationary();
+                Write(GeminiProtocol.SetHighBrightnessMode(high));
+                commandReceipts[1] = high;
+                if (IsV408)
+                {
+                    try { Settings.RememberV408Mode(connectedPort, high); }
+                    catch (Exception ex) { Trace("Could not save the last V408 brightness mode command: " + ex.Message); }
+                }
+            }
+        }
+        internal static void Beep(bool enabled) { lock(commandGate) { if (IsV408) throw new ASCOM.InvalidOperationException("Beep control is unavailable on V408."); RequireStationary(); Write(GeminiProtocol.SetBeep(enabled)); commandReceipts[2] = enabled; } }
+        private static void RequireStationary()
+        {
+            Ensure();
+            lock (stateGate)
+                if (outstandingMove.HasValue)
+                    throw new ASCOM.InvalidOperationException("Wait for cover movement to complete before changing outputs.");
+            if (IsV408 && ReadStatus().MotorRunning)
+                throw new ASCOM.InvalidOperationException("Wait for the V408 cover motor to stop before changing outputs.");
+        }
+
+        internal static void Move(bool open)
+        {
+            if(Settings.Load().MotionSafetyLock && !IsV408) throw new ASCOM.InvalidOperationException("Cover movement disabled pending calibration-reset investigation. HALT remains available.");
             lock(commandGate)
             {
                 Ensure();
+                if (IsV408)
+                {
+                    MoveV408(open);
+                    return;
+                }
                 RequireStationary();
                 CheckMotionBaseline();
                 positionReadAt = brightnessReadAt = DateTime.MinValue;
@@ -282,6 +356,32 @@ namespace GeminiFlatPanel.Server
                 catch { lock(stateGate) { cover.Fail(); outstandingMove = null; } throw; }
             }
         }
+        private static void MoveV408(bool open)
+        {
+            lock (stateGate)
+                if (outstandingMove.HasValue)
+                    throw new ASCOM.InvalidOperationException("V408 cover travel is pending or unconfirmed. If travel failed, inspect the cover and reconnect before trying again.");
+
+            var status = ReadStatus();
+            var state = V408CoverState(status);
+            if (state == (open ? PhysicalCoverState.Open : PhysicalCoverState.Closed)) return;
+            if (state != (open ? PhysicalCoverState.Closed : PhysicalCoverState.Open) || status.LightOn)
+                throw new ASCOM.InvalidOperationException("V408 cover travel requires the light off and the cover stopped at a known endpoint.");
+
+            statusReadAt = brightnessReadAt = DateTime.MinValue;
+            lock (stateGate)
+            {
+                outstandingMove = open ? 'O' : 'C';
+                moveDeadline = DateTime.UtcNow.AddMilliseconds(V408MoveTimeoutMilliseconds);
+            }
+            try { Write(open ? ">O#" : ">C#"); }
+            catch
+            {
+                lock (stateGate) v408MoveFailed = true;
+                throw;
+            }
+        }
+
         private static void CheckMotionBaseline()
         {
             var settings = Settings.Load();
@@ -302,6 +402,7 @@ namespace GeminiFlatPanel.Server
         {
             lock(commandGate)
             {
+                if (IsV408) throw new ASCOM.InvalidOperationException(V408UnsupportedCoverOperation);
                 RequireStationary();
                 if(expectedClosed < 0 || expectedOpen < 0 || expectedClosed == expectedOpen) throw new ArgumentException("Enter distinct nonnegative raw limits verified against Gemini calibration.");
                 var actual = ReadStatus();
@@ -318,6 +419,7 @@ namespace GeminiFlatPanel.Server
             lock(commandGate)
             {
                 Ensure();
+                if (IsV408) throw new ASCOM.InvalidOperationException(V408UnsupportedCoverOperation);
                 lock(stateGate) if(outstandingMove.HasValue) cover.Halt();
                 try
                 {
@@ -365,8 +467,34 @@ namespace GeminiFlatPanel.Server
                 }
             }
         }
+        internal static PhysicalCoverState V408CoverState(DeviceStatus status)
+        {
+            if (status.MotorRunning) return PhysicalCoverState.Moving;
+            switch (status.CoverFlag)
+            {
+                case 1: return PhysicalCoverState.Closed;
+                case 2: return PhysicalCoverState.Open;
+                default: return PhysicalCoverState.Unknown;
+            }
+        }
+
         internal static PhysicalCoverState CoverState()
         {
+            if (IsV408)
+            {
+                lock (commandGate)
+                {
+                    Ensure();
+                    lock (stateGate)
+                    {
+                        if (outstandingMove.HasValue && DateTime.UtcNow >= moveDeadline)
+                            v408MoveFailed = true;
+                        if (v408MoveFailed) return PhysicalCoverState.Error;
+                        if (outstandingMove.HasValue) return PhysicalCoverState.Moving;
+                    }
+                    return V408CoverState(ReadStatus(false));
+                }
+            }
             Ensure(); lock(stateGate) { cover.CheckTimeout(DateTime.UtcNow); if(outstandingMove.HasValue) return cover.State == PhysicalCoverState.Error ? PhysicalCoverState.Error : PhysicalCoverState.Moving; if(cover.IsMoving) return cover.State; }
             int position = ReadPosition(false); lock(stateGate) { cover.ObservePosition(position); return cover.State; }
         }

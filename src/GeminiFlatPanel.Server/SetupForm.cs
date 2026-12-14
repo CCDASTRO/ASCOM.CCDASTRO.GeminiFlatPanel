@@ -74,6 +74,13 @@ namespace GeminiFlatPanel.Server
         }
         private void RefreshStatus()
         {
+            if (Hardware.IsV408)
+            {
+                var device = Hardware.ReadStatus();
+                status.Text = "V408 controller. Hardware Halt unavailable. Cover: " + Hardware.CoverState() + " (raw flag " + device.CoverFlag + ")" +
+                    "; motor: " + (device.MotorRunning ? "running" : "stopped") + "; light: " + (device.LightOn ? "on" : "off");
+                return;
+            }
             status.Text = "Cover: " + Hardware.CoverState() + "; position: " + Hardware.ReadPosition() + "; heater: " + Hardware.ReadStatus().HeaterPercent + "%\n" + Hardware.EndpointSummary;
         }
     }

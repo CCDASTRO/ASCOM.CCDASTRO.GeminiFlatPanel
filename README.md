@@ -1,14 +1,28 @@
 # CCDASTRO Gemini FlatPanel
 
-ASCOM CoverCalibrator and Switch drivers for the Gemini motorized flat panel. Version **0.16**, with optional SVBONY heater control and corrected COM server shutdown.
+ASCOM CoverCalibrator and Switch drivers for the Gemini motorized flat panel. Version **0.21** supports V107 Pro and V408 GM25, with optional SVBONY heater control.
 
-[Download Windows installer v0.16](https://github.com/CCDASTRO/ASCOM.CCDASTRO.GeminiFlatPanel/releases/download/v0.16/CCDASTRO.GeminiFlatPanel.Setup-0.16.0.0.exe) · [Offline HTML guide](docs/GeminiFlatPanel-Guide.html)
+[Download Windows installer v0.21](https://github.com/CCDASTRO/ASCOM.CCDASTRO.GeminiFlatPanel/releases/download/v0.21/CCDASTRO.GeminiFlatPanel.Setup-0.21.0.0.exe) · [Offline HTML guide](docs/GeminiFlatPanel-Guide.html)
 
 Control the cover, flat-field light, dew heater, brightness mode, and beep from ASCOM clients such as NINA.
 
+## Driver updates
+
+The driver has no automatic update checker. To get notified when a new installer is published, sign in to GitHub, open the repository, and choose **Watch → Custom → Releases**. You can also check [GitHub Releases](https://github.com/CCDASTRO/ASCOM.CCDASTRO.GeminiFlatPanel/releases) manually. Disconnect both Gemini devices and close setup before running an updated installer.
+
+The Windows installer is unsigned.
+
+## Supported firmware
+
+One installer supports the Gemini FlatPanel Pro V107 (v3.107) and FlatPanel V2 GM25 V408 (v4.0.8). The driver selects the protocol on connection. Both support Open/Close, cover status, numeric brightness, and High/Low.
+
+V107 Pro supports hardware Halt. Gemini confirmed that V408 GM25 firmware has no Halt function. On V408, start movement with the lamp off and the cover stationary at a known endpoint. An unconfirmed move blocks further travel after 60 seconds until reconnect. A timeout does not stop the motor.
+
+On V408 the native heater, beep, and Stop cover motion switches are read-only. The High/Low indicator restores the last command sent by this driver on the configured port. It does not read hardware mode. After reconnect, use Set for an exact brightness because NINA may request 255 on its first Toggle On.
+
 ## Install and connect
 
-This prototype package installs both ASCOM devices. It requires Windows 10 or later, ASCOM Platform 7.1 or later, and Microsoft .NET Framework 4.8 or later.
+This package installs both ASCOM devices. It requires Windows 10 or later, ASCOM Platform 7.1 or later, and Microsoft .NET Framework 4.8 or later.
 
 
 
@@ -22,7 +36,7 @@ This prototype package installs both ASCOM devices. It requires Windows 10 or la
 
 1. Connect either or both devices. They share one physical serial connection; disconnecting one leaves it available to the other.
 
-**Prototype motion lock:** fresh installations start with cover motion locked. Existing settings are retained. Verify the controller’s calibration and arrange supervised setup before enabling movement. Installing this package does not calibrate the cover or unlock motion.
+**V107 Pro motion lock:** fresh installations start with cover motion locked. Existing settings are retained. Verify the controller’s calibration and arrange supervised setup before enabling movement. Installing this package does not calibrate the cover or unlock motion.
 
 Close the Gemini vendor application before connecting through ASCOM so that it releases the serial port. Connection reads status; it does not change brightness mode or beep.
 
@@ -35,11 +49,11 @@ The Flat Panel device provides cover open/close, cover status, light on/off, and
 
 Brightness is the light’s numerical level. **High brightness** in the Switch device selects the separate hardware brightness mode. Use the brightness range reported by the driver in your client.
 
-A requested brightness of zero remains a valid light-on setting: ASCOM reports **Ready**. Explicitly turning the light off reports **Off**.
+On V408, lamp state is read from the controller. Explicitly turning the light off reports **Off**.
 
 ### Stopping a moving cover
 
-**Stop cover motion** sends the controller’s halt command. The cover stays where it stops, which can be partially open. It does not close the cover or resume travel. The driver waits for position readings to confirm that motion has stopped; the interface can remain busy during confirmation. A cover stopped between endpoints is not reported as fully open or closed.
+On V107 Pro, **Stop cover motion** sends the controller’s halt command. The cover stays where it stops, which can be partially open. It does not close the cover or resume travel. The driver waits for position readings to confirm that motion has stopped; the interface can remain busy during confirmation. A cover stopped between endpoints is not reported as fully open or closed.
 
 
 
@@ -53,7 +67,7 @@ A requested brightness of zero remains a valid light-on setting: ASCOM reports *
 | High brightness (ID 1) | ON requests high brightness mode; OFF requests low mode. |
 | Beep (ID 2) | ON enables beep; OFF disables it. To keep beep enabled, explicitly set ON and leave it there. |
 | Stop cover motion (ID 3) | ON sends halt. OFF clears the indicator only and never resumes movement. Turn OFF then ON to send halt again. |
-**Mode and beep indicators show the last requested setting, not verified hardware readback.** At a new physical connection their initial OFF indicators are unverified. Set the desired value explicitly. Setup-window commands also update these indicators.
+**Mode and beep indicators show the last requested setting, not verified hardware readback.** On V107, their initial OFF indicators are unverified. Set the desired value explicitly. Setup-window commands also update these indicators.
 
 For clients sending numerical values to the binary controls, values below 0.5 mean OFF and values at or above 0.5 mean ON. Values outside each control’s advertised range are rejected. Brightness-mode and beep changes require the cover to be stationary.
 
@@ -76,11 +90,11 @@ Settings are stored per Windows user in `%LOCALAPPDATA%\CCDASTRO\GeminiFlatPanel
 
 ### Firmware updates
 
-Existing commands may remain compatible after a firmware update, but compatibility is not guaranteed. Even without new features, firmware can change reply formats, status meanings, endpoint readings, or halt timing. The behavior validated for this prototype used firmware V107; other versions require verification.
+Existing commands may remain compatible after a firmware update, but compatibility is not guaranteed. Even without new features, firmware can change reply formats, status meanings, endpoint readings, or halt timing. V107 Pro and V408 GM25 have development validation. Other firmware requires verification.
 
-Before updating, record the working firmware version and calibration settings, retain a copy of the driver settings, and follow the update instructions from the manufacturer. After updating, reconnect and arrange supervised checks of cover status, opening and closing, halt, light brightness, and Switch controls before unattended use. Keep beep enabled if that is your preference; do not toggle it off merely as part of a routine check.
+Before updating, record the working firmware version and calibration settings, retain a copy of the driver settings, and follow the update instructions from the manufacturer. After updating, reconnect and arrange supervised checks of cover status, opening and closing, Halt where supported, light brightness, and Switch controls before unattended use. Keep beep enabled if that is your preference; do not toggle it off merely as part of a routine check.
 
-The driver compares firmware identification and controller limits with the verified baseline before opening or closing. A detected mismatch blocks movement, enables the motion lock, and clears locally remembered endpoint positions. Controller-limit fallback for endpoint recognition also requires a matching baseline. These checks cannot detect every possible firmware behavior change and do not replace physical validation.
+For V107 Pro, the driver compares firmware identification and controller limits with the verified baseline before opening or closing. A detected mismatch blocks movement, enables the motion lock, and clears locally remembered endpoint positions. Controller-limit fallback for endpoint recognition also requires a matching baseline. These checks cannot detect every possible firmware behavior change and do not replace physical validation.
 
 If movement is blocked after an update, inspect and revalidate calibration and compatibility before re-establishing the verified baseline through supervised setup. Do not simply bypass the lock. A driver update may be needed if controller behavior has changed.
 
@@ -104,7 +118,7 @@ dotnet build ASCOM.CCDASTRO.GeminiFlatPanel.sln -c Release
 
 The installer is written to `dist`. See [installer details](installer/README.md). The local server provides both 32-bit and 64-bit COM registration from one shared process.
 
-The v0.11 installer was successfully installed by the user and NINA displayed v0.11. Uninstall and upgrade paths have not yet been separately validated. The installer is unsigned.
+The v0.11 installer was successfully installed by the user and NINA displayed v0.11. Uninstall and upgrade paths have not yet been separately validated.
 
 
 ## SVBONY integration and NINA usage
@@ -142,4 +156,6 @@ Multiple Gemini Switch clients share one vendor connection. The bridge releases 
 
 Close all ASCOM clients and setup windows before upgrading. Version 0.16 fixes a Dispose/finalizer bug that left the server running after clients closed. Allow about 10–15 seconds for cleanup. An older lingering server may need to be ended once in Task Manager after all devices are disconnected. Settings and cover calibration are retained.
 
-Validation: 668 simulated assertions passed, including both vendor PWM minima, percentage conversion, shared connection cleanup, and object lifetime. An installed COM client was created, disposed, and released without connecting hardware; the server exited. The user confirmed NINA cover operation, SVBONY controls, and the shutdown fix. Combined-driver ASCOM Conform certification is not claimed.
+v0.21 passed 715 simulated assertions with no physical serial port opened. V408 Open/Close, light toggle, and High/Low were exercised on a GM25 by a tester with earlier builds. The v0.21 installer was built for release; a new hardware or ASCOM conformance run is not claimed.
+
+v0.16 validation: 668 simulated assertions passed, including both vendor PWM minima, percentage conversion, shared connection cleanup, and object lifetime. An installed COM client was created, disposed, and released without connecting hardware; the server exited. The user confirmed NINA cover operation, SVBONY controls, and the shutdown fix. Combined-driver ASCOM Conform certification is not claimed.

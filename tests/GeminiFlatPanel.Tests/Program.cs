@@ -51,7 +51,135 @@ class Program
             tracker.Begin(false, DateTime.UtcNow.AddSeconds(-61)); tracker.CheckTimeout(DateTime.UtcNow); Check(tracker.State == PhysicalCoverState.Error,"movement timeout");
             Settings.TestDirectory = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "test-settings");
             new Settings { MotionSafetyLock = false, VerifiedClosedLimit = 37, VerifiedOpenLimit = 333, VerifiedFirmware = "*V103#", ClosedPosition = 48, OpenPosition = 343 }.Save();
-            var channel = new FakeChannel(); Hardware.ChannelFactory = name => channel; Hardware.StartupDelayMilliseconds = 0;
+            Check(DeviceStatus.ParseV408("*S19011#").LightOn, "V408 ID 19 light status");
+            Check(DeviceStatus.ParseV408("*S99103#").MotorRunning, "V408 motor status");
+            Throws(() => DeviceStatus.ParseV408("*S99202#"), "V408 accepted invalid motor flag");
+            Throws(() => DeviceStatus.ParseV408("*S99009#"), "V408 accepted invalid cover flag");
+            var v408 = new FakeChannel { Identity = "*HGeminiFlatPanel#", Firmware = "*V408#", StatusReply = "*S99002#" };
+            Hardware.ChannelFactory = name => v408;
+            Hardware.StartupDelayMilliseconds = 0;
+            using (var switches = new Switch())
+            using (var panel = new CoverCalibrator())
+            {
+                switches.Connected = true;
+                panel.Connected = true;
+                Check(v408.Commands.SequenceEqual(new[] { ">H#\n", ">V#\n", ">S#\n" }), "V408 startup queried unsupported controls");
+                Check(switches.GetSwitchName(1) == "Gemini / High brightness" && switches.CanWrite(1), "V408 High/Low not exposed in NINA");
+                Check(!switches.CanWrite(0) && !switches.CanWrite(2) && !switches.CanWrite(3), "Unverified V408 switches should be read-only");
+                switches.SetSwitchValue(1, 1);
+                Check(v408.Commands.Last() == ">Y1#\n" && switches.GetSwitchValue(1) == 1, "V408 High command/readback");
+                switches.SetSwitchValue(1, 0);
+                Check(v408.Commands.Last() == ">Y0#\n" && switches.GetSwitchValue(1) == 0, "V408 Low command/readback");
+                v408.StatusReply = "*S99100#";
+                Throws(() => switches.SetSwitchValue(1, 1), "V408 allowed High while the cover was moving");
+                Check(v408.Commands.Last() == ">S#\n" && switches.GetSwitchValue(1) == 0, "Rejected V408 command changed the receipt");
+                Check(panel.CoverState == ASCOM.DeviceInterface.CoverStatus.Moving, "V408 running motor must report Moving");
+                v408.StatusReply = "*S99101#";
+                Hardware.ReadStatus();
+                Check(panel.CoverState == ASCOM.DeviceInterface.CoverStatus.Moving, "V408 motor takes precedence over endpoint");
+                v408.StatusReply = "*S99000#";
+                Hardware.ReadStatus();
+                Check(panel.CoverState == ASCOM.DeviceInterface.CoverStatus.Unknown, "V408 stopped between endpoints");
+                v408.StatusReply = "*S99002#";
+                Hardware.ReadStatus();
+                Check(panel.CoverState == ASCOM.DeviceInterface.CoverStatus.Open, "V408 confirmed open frame");
+                v408.StatusReply = "*S99012#";
+                Hardware.ReadStatus();
+                Check(panel.CoverState == ASCOM.DeviceInterface.CoverStatus.Open, "V408 light-on bit changed the cover state");
+                v408.StatusReply = "*S99001#";
+                Hardware.ReadStatus();
+                Check(panel.CoverState == ASCOM.DeviceInterface.CoverStatus.Closed, "V408 confirmed closed frame");
+                int beforeMotion = v408.Commands.Count;
+                Throws(panel.HaltCover, "V408 sent an unsupported halt");
+                Throws(() => switches.SetSwitchValue(3, 1), "V408 stop switch reached hardware");
+                Throws(() => Hardware.RememberEndpoint(true), "V408 accepted an endpoint");
+                Throws(() => Hardware.VerifyMotionBaseline(37, 333), "V408 accepted a motion baseline");
+                Check(v408.Commands.Count == beforeMotion, "V408 motion or setup transmitted a command");
+                panel.CalibratorOn(80);
+                Check(panel.Brightness == 80 && v408.Commands.Last() == ">B80#\n", "V408 flat light on");
+                panel.CalibratorOff();
+                Check(panel.Brightness == 0 && v408.Commands.Last() == ">D#\n", "V408 flat light off");
+                Check(v408.Brightness == 80 && Hardware.RefreshBrightness() == 0,
+                    "V408 retained brightness masked NINA Toggle On after the cache refreshed");
+                panel.CalibratorOn(80);
+                Check(v408.Commands.Last() == ">B80#\n", "V408 Toggle On did not restore NINA's remembered level");
+
+                v408.StatusReply = "*S99011#";
+                Throws(panel.OpenCover, "V408 allowed travel with light on");
+                Check(v408.Commands.Last() == ">S#\n", "V408 transmitted motion with light on");
+                panel.CalibratorOff();
+                v408.StatusReply = "*S99001#";
+                panel.OpenCover();
+                Check(v408.Commands.Last() == ">O#" && panel.CoverState == ASCOM.DeviceInterface.CoverStatus.Moving, "V408 open dispatch");
+                int duringMove = v408.Commands.Count;
+                v408.Emit("*CClosed#");
+                Throws(panel.CloseCover, "V408 allowed overlapping cover commands");
+                Throws(() => switches.SetSwitchValue(1, 1), "V408 allowed mode write during commanded travel");
+                Check(panel.CoverState == ASCOM.DeviceInterface.CoverStatus.Moving &&
+                    v408.Commands.Count == duringMove, "V408 wrong completion or polling interfered with travel");
+                v408.StatusReply = "*S99002#";
+                v408.Emit("*OOpened#");
+                Check(SpinWait.SpinUntil(() => panel.CoverState == ASCOM.DeviceInterface.CoverStatus.Open, 2000),
+                    "V408 open completion");
+                panel.CloseCover();
+                Check(v408.Commands.Last() == ">C#" && panel.CoverState == ASCOM.DeviceInterface.CoverStatus.Moving,
+                    "V408 close dispatch used the wrong command");
+                v408.StatusReply = "*S99001#";
+                // Bill's V408 took 32.24 seconds to send its valid close completion.
+                Thread.Sleep(32240);
+                Check(panel.CoverState == ASCOM.DeviceInterface.CoverStatus.Moving,
+                    "V408 close timed out before Bill's observed completion time");
+                v408.Emit("*CClosed#");
+                Check(SpinWait.SpinUntil(() => panel.CoverState == ASCOM.DeviceInterface.CoverStatus.Closed, 2000),
+                    "V408 close completion");
+                int originalV408Timeout = Hardware.V408MoveTimeoutMilliseconds;
+                Hardware.V408MoveTimeoutMilliseconds = 120;
+                try
+                {
+                    panel.OpenCover();
+                    Check(SpinWait.SpinUntil(() => panel.CoverState == ASCOM.DeviceInterface.CoverStatus.Error, 2000),
+                        "V408 missing completion did not report an error");
+                    v408.Emit("*OOpened#");
+                    Throws(panel.CloseCover, "V408 accepted a move after missing completion");
+                    Check(panel.CoverState == ASCOM.DeviceInterface.CoverStatus.Error, "V408 late reply cleared travel error");
+                }
+                finally { Hardware.V408MoveTimeoutMilliseconds = originalV408Timeout; }
+            }
+            Check(!v408.IsOpen && !Hardware.InUse, "V408 did not release the connection");
+            v408.StatusReply = "*S99001#";
+            using (var switches = new Switch())
+            {
+                switches.Connected = true;
+                Check(!switches.GetSwitch(1), "V408 last commanded Low was not restored");
+                switches.SetSwitch(1, true);
+                Check(Settings.Load().LastV408HighMode == true, "V408 High was not persisted");
+            }
+            int reconnectStart = v408.Commands.Count;
+            using (var switches = new Switch())
+            using (var panel = new CoverCalibrator())
+            {
+                switches.Connected = true;
+                panel.Connected = true;
+                Check(switches.GetSwitch(1), "V408 last commanded High was not restored");
+                Check(switches.GetSwitchDescription(1).Contains("last mode commanded"), "V408 mode description");
+                Check(v408.Commands.Skip(reconnectStart).SequenceEqual(new[] { ">H#\n", ">V#\n", ">S#\n" }),
+                    "Restoring the V408 indicator wrote a hardware setting");
+                panel.CalibratorOn(255);
+                Check(v408.Commands.Last() == ">B255#\n", "V408 did not honor an explicit Set to 255");
+            }
+            var otherPort = Settings.Load();
+            string originalPort = otherPort.Port;
+            otherPort.Port = "COM123";
+            otherPort.Save();
+            using (var switches = new Switch())
+            {
+                switches.Connected = true;
+                Check(!switches.GetSwitch(1), "V408 restored a mode from a different COM port");
+            }
+            otherPort.Port = originalPort;
+            otherPort.Save();
+            var channel = new FakeChannel();
+            Hardware.ChannelFactory = name => channel;
             channel.InvalidJ = true; Hardware.Acquire(); Hardware.Acquire();
             Check(Hardware.ReadBrightness() == 0, "D fallback for invalid startup J");
             channel.InvalidD = true; Check(Hardware.ReadBrightness() == 0, "off state with invalid readbacks");
@@ -287,7 +415,7 @@ sealed class FakeChannel : ISerialChannel
     public bool IsOpen {get; private set;}
     public int Opens, Heater, Brightness, Position = 343; public int ClosedLimit = 37, OpenLimit = 333;
     public bool InvalidJ, InvalidD; public bool SuppressJ; public string Identity = "*HGeminiFlatPanelPro#", Firmware = "*V103#";
-    public string FailCommand;
+    public string FailCommand, StatusReply;
     public bool SuppressHaltReply;
     public bool SuppressG;
     public int PositionStep;
@@ -315,7 +443,7 @@ sealed class FakeChannel : ISerialChannel
         }
         if(text == ">H#\n") Emit(Identity);
         else if(text == ">V#\n") Emit(Firmware);
-        else if(text == ">S#\n") Emit("*S0M" + (Brightness > 0 ? 1 : 0) + "L1C" + Heater + "D" + ClosedLimit + "C" + OpenLimit + "O#");
+        else if(text == ">S#\n") Emit(StatusReply ?? ("*S0M" + (Brightness > 0 ? 1 : 0) + "L1C" + Heater + "D" + ClosedLimit + "C" + OpenLimit + "O#"));
         else if(text == ">G#\n") { Position = PositionReadings != null && PositionReadings.Count > 0 ? PositionReadings.Dequeue() : Position + PositionStep; if(!SuppressG) Emit("*G" + Position + "#"); }
         else if(text == ">J#\n") { if(!SuppressJ) Emit("*J" + (InvalidJ ? 1281 : Brightness) + "#"); }
         else if(text == ">D#\n") Emit("*D" + (InvalidD ? 1281 : Brightness) + "#");

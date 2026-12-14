@@ -30,8 +30,8 @@ namespace GeminiFlatPanel.Server
         public abstract short InterfaceVersion { get; }
         public abstract string Name { get; }
         public string Description => Name;
-        public string DriverInfo => "CCDASTRO Gemini FlatPanel Pro and dew control prototype 0.16 with optional external ASCOM Switch, motion locked pending calibration investigation.";
-        public string DriverVersion => "0.16";
+        public string DriverInfo => "CCDASTRO Gemini FlatPanel 0.21 for V107 Pro and V408 GM25. Hardware Halt is available on V107 Pro only.";
+        public string DriverVersion => "0.21";
         public ArrayList SupportedActions => new ArrayList();
         public string Action(string actionName, string actionParameters) => throw new ASCOM.ActionNotImplementedException(actionName);
         public void CommandBlind(string command, bool raw) => throw new ASCOM.MethodNotImplementedException(nameof(CommandBlind));
@@ -85,7 +85,7 @@ namespace GeminiFlatPanel.Server
         public short MaxSwitch => checked((short)(4 + ExternalSwitch.Count));
         private static readonly string[] commandNames = { "", "High brightness", "Beep", "Stop cover motion" };
         private void Validate(short id) { Check(); if(id < 0 || id >= MaxSwitch) throw new ASCOM.InvalidValueException(nameof(id), id.ToString(), "0.." + (MaxSwitch - 1)); }
-        public bool CanWrite(short id) { Validate(id); return id < 4 || ExternalSwitch.Call(id, (d, i) => d.CanWrite(i)); }
+        public bool CanWrite(short id) { Validate(id); return id < 4 ? !Hardware.IsV408 || id == 1 : ExternalSwitch.Call(id, (d, i) => d.CanWrite(i)); }
         public string GetSwitchName(short id) { Validate(id); return id >= 4 ? "SVBONY / " + ExternalSwitch.Call(id, (d, i) => d.GetSwitchName(i)) : "Gemini / " + (id == 0 ? Settings.Load().HeaterName : commandNames[id]); }
         public void SetSwitchName(short id, string name) { Validate(id); if(id >= 4) { ExternalSwitch.Call(id, (d, i) => d.SetSwitchName(i, name)); return; } if(id != 0) throw new ASCOM.MethodNotImplementedException(nameof(SetSwitchName)); if(string.IsNullOrWhiteSpace(name)) throw new ASCOM.InvalidValueException("name", name ?? "null", "Nonempty name"); var settings = Settings.Load(); settings.HeaterName = name; settings.Save(); }
         public string GetSwitchDescription(short id)
@@ -95,7 +95,9 @@ namespace GeminiFlatPanel.Server
             switch(id)
             {
                 case 0: return "Gemini native dew command (legacy 0-100 range). Hardware may be on/off only; use an appended SVBONY PWM channel for proportional heating.";
-                case 1: return "ON = high, OFF = low. Shows last requested setting; initial OFF is unverified until set.";
+                case 1: return Hardware.IsV408
+                    ? "ON = high, OFF = low. Shows the last mode commanded by this driver. OFF is the default display before any command. Changes made outside this driver are not reflected."
+                    : "ON = high, OFF = low. Shows last requested setting; initial OFF is unverified until set.";
                 case 2: return "ON = beep enabled, OFF = disabled. Shows last requested setting; initial OFF is unverified until set.";
                 default: return "ON stops cover movement. OFF resets this indicator; it does not resume movement. Turn off then on to stop again.";
             }

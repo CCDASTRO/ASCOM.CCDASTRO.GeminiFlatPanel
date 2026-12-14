@@ -12,6 +12,22 @@ namespace GeminiFlatPanel.Server
         public string VerifiedFirmware { get; set; }
         public bool MotionSafetyLock { get; set; } = true;
         public string Port { get; set; } = "COM9";
+        public string LastV408ModePort { get; set; }
+        public bool? LastV408HighMode { get; set; }
+        internal static void RememberV408Mode(string port, bool high)
+        {
+            lock (gate)
+            {
+                var settings = Load();
+                if (!string.Equals(settings.Port, port, StringComparison.OrdinalIgnoreCase)) return;
+                if (string.Equals(settings.LastV408ModePort, port, StringComparison.OrdinalIgnoreCase) &&
+                    settings.LastV408HighMode == high) return;
+                settings.LastV408ModePort = port;
+                settings.LastV408HighMode = high;
+                settings.Save();
+            }
+        }
+
         public string HeaterName { get; set; } = "Dew heater";
         public int? ClosedPosition { get; set; }
         public int? OpenPosition { get; set; }
